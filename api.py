@@ -1,5 +1,7 @@
 """Medicover Online24 API client — pure requests-based."""
 
+import random
+import time
 from datetime import datetime, timedelta
 
 import requests
@@ -12,7 +14,45 @@ PORTAL_URL = "https://online24.medicover.pl"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
 
+MIN_INTERVAL = 3.0       # minimum sekund między zapytaniami do API (z lekkim jitterem)
+MAX_REQUESTS = 40        # twardy limit zapytań na jedno uruchomienie procesu
+MAX_RETRIES = 2          # ponowienia po 429/5xx, z rosnącą przerwą
+
+
+class RequestBudgetExceeded(RuntimeError):
+    pass
+
+
 class MedicoverAPI:
+    _last_request = 0.0
+    _request_count = 0
+
+    @classmethod
+    def _throttle(cls):
+        """Zachowuj się jak człowiek w portalu: odstępy, jitter i limit zapytań."""
+        if cls._request_count >= MAX_REQUESTS:
+            raise RequestBudgetExceeded(
+                f"Limit {MAX_REQUESTS} zapytań na uruchomienie wyczerpany — zawęź zapytanie zamiast pętli po lekarzach."
+            )
+        wait = MIN_INTERVAL + random.uniform(0, 1.0) - (time.monotonic() - cls._last_request)
+        if wait > 0 and cls._request_count:
+            time.sleep(wait)
+        cls._last_request = time.monotonic()
+        cls._request_count += 1
+
+    def _send(self, method: str, url: str, **kwargs):
+        """Zapytanie z throttlingiem; na 429/5xx czeka (Retry-After) i ponawia ograniczoną liczbę razy."""
+        for attempt in range(MAX_RETRIES + 1):
+            self._throttle()
+            resp = self.session.request(method, url, timeout=30, **kwargs)
+            if resp.status_code != 429 and resp.status_code < 500:
+                return resp
+            if attempt == MAX_RETRIES:
+                return resp
+            retry_after = resp.headers.get("Retry-After")
+            time.sleep(float(retry_after) if retry_after and retry_after.isdigit() else 10 * (attempt + 1))
+        return resp
+
     def __init__(self):
         self.session = requests.Session()
         self.session.headers.update({
@@ -28,7 +68,7 @@ class MedicoverAPI:
 
     def _get(self, endpoint: str, params: dict | None = None) -> dict | list:
         url = f"{API_BASE}{endpoint}"
-        resp = self.session.get(url, params=params, headers=self._headers(), timeout=30)
+        resp = self._send("GET", url, params=params, headers=self._headers())
         if resp.status_code == 401:
             # Token expired mid-session, force refresh
             from auth import _load_tokens, refresh_access_token, _save_tokens
@@ -38,7 +78,7 @@ class MedicoverAPI:
                 _save_tokens(new)
                 if auth.PATIENT:
                     auth.account_path(f"tokens_patient_{auth.PATIENT}.json").unlink(missing_ok=True)
-                resp = self.session.get(url, params=params, headers=self._headers(), timeout=30)
+                resp = self._send("GET", url, params=params, headers=self._headers())
 
         resp.raise_for_status()
         try:
@@ -48,13 +88,7 @@ class MedicoverAPI:
 
     def _post(self, endpoint: str, params: dict | None = None, json: dict | None = None) -> dict | list:
         url = f"{API_BASE}{endpoint}"
-        resp = self.session.post(
-            url,
-            params=params,
-            json=json,
-            headers=self._headers(),
-            timeout=30,
-        )
+        resp = self._send("POST", url, params=params, json=json, headers=self._headers())
         resp.raise_for_status()
         try:
             return resp.json()
