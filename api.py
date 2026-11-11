@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 
 import requests
 
+import auth
 from auth import get_valid_token
 
 API_BASE = "https://api-gateway-online24.medicover.pl"
@@ -35,6 +36,8 @@ class MedicoverAPI:
             if tokens and tokens.get("refresh_token"):
                 new = refresh_access_token(tokens["refresh_token"])
                 _save_tokens(new)
+                if auth.PATIENT:
+                    auth.account_path(f"tokens_patient_{auth.PATIENT}.json").unlink(missing_ok=True)
                 resp = self.session.get(url, params=params, headers=self._headers(), timeout=30)
 
         resp.raise_for_status()

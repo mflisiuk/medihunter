@@ -8,7 +8,7 @@ from pathlib import Path
 
 import requests
 
-OAUTH_URL = "https://oauth.medicover.pl"
+OAUTH_URL = "https://login-online24.medicover.pl"
 CLIENT_ID = "web"
 CONFIG_ROOT = Path.home() / ".config" / "medicover"
 DEFAULT_ACCOUNT = "michal"
@@ -463,7 +463,87 @@ def login_playwright(card_number: str, password: str, headless: bool = True, fre
     return tokens
 
 
+LOGIN_URL = "https://login-online24.medicover.pl"
+PATIENT: str | None = None  # MRN dziecka/podopiecznego; None = konto główne
+
+
+def _api_headers(token: str) -> dict:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "User-Agent": USER_AGENT,
+        "Origin": "https://online24.medicover.pl",
+        "Referer": "https://online24.medicover.pl/home",
+    }
+
+
+def list_profiles() -> list[dict]:
+    """Profile dostępne z zalogowanego konta (właściciel + podłączone dzieci)."""
+    resp = requests.get(
+        f"{LOGIN_URL}/api/v4/available-profiles/me",
+        headers=_api_headers(_get_owner_token()),
+        timeout=20,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def set_patient(selector: str | None):
+    """Umawiaj wizyty w imieniu podłączonego profilu (MRN albo imię, np. 'igor')."""
+    global PATIENT
+    if not selector:
+        PATIENT = None
+        return
+    selector = str(selector).strip()
+    profiles = list_profiles()
+    matches = [
+        p for p in profiles
+        if selector == str(p["mrn"]) or selector.lower() == p["name"].lower()
+    ]
+    if len(matches) != 1:
+        names = ", ".join(f"{p['name']} ({p['mrn']})" for p in profiles)
+        raise ValueError(f"Nie znaleziono jednoznacznie profilu '{selector}'. Dostępne: {names}")
+    PATIENT = str(matches[0]["mrn"])
+
+
+def _get_dependant_token(mrn: str) -> str:
+    """Token profilu podłączonego (OAuth token-exchange, jak przełącznik profilu w portalu)."""
+    cache = account_path(f"tokens_patient_{mrn}.json")
+    if cache.exists():
+        cached = json.loads(cache.read_text())
+        if _is_token_valid(cached):
+            return cached["access_token"]
+    resp = requests.post(
+        f"{LOGIN_URL}/connect/token",
+        data={
+            "client_id": CLIENT_ID,
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "scope": "offline_access",
+            "target_sub": mrn,
+            "subject_token": _get_owner_token(),
+            "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+        },
+        headers={"Accept": "application/json", "User-Agent": USER_AGENT, "Origin": "https://online24.medicover.pl"},
+        timeout=20,
+    )
+    resp.raise_for_status()
+    tokens = resp.json()
+    tokens["captured_at"] = time.time()
+    tmp = cache.with_suffix(".tmp")
+    tmp.write_text(json.dumps(tokens, ensure_ascii=False, indent=2))
+    tmp.chmod(0o600)
+    tmp.replace(cache)
+    return tokens["access_token"]
+
+
 def get_valid_token() -> str:
+    """Token do API: konto główne albo (po set_patient) wybrany podopieczny."""
+    if PATIENT:
+        return _get_dependant_token(PATIENT)
+    return _get_owner_token()
+
+
+def _get_owner_token() -> str:
     """Get a valid access_token. Refreshes or re-logs-in as needed.
 
     Returns the access_token string.

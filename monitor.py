@@ -18,7 +18,8 @@ import time
 from datetime import datetime
 
 from api import MedicoverAPI, filter_slots
-from auth import account_path, force_login, save_credentials, set_account
+import auth
+from auth import account_path, force_login, save_credentials, set_account, set_patient, list_profiles
 from config import find_specialty_name, get_profile, load_specialty_map, resolve_specialty_ids, load_config
 
 
@@ -122,7 +123,7 @@ def cmd_search(args):
 
     # Save for later booking
     if filtered:
-        slots_file = account_path("last_search.json")
+        slots_file = account_path(f"last_search_{auth.PATIENT}.json" if auth.PATIENT else "last_search.json")
         slots_file.parent.mkdir(parents=True, exist_ok=True)
         slots_file.write_text(json.dumps(filtered, indent=2, ensure_ascii=False))
         slots_file.chmod(0o600)
@@ -282,7 +283,7 @@ def cmd_book(args):
     booking_string = args.booking_string
     if not booking_string:
         # Try first slot from last search
-        slots_file = account_path("last_search.json")
+        slots_file = account_path(f"last_search_{auth.PATIENT}.json" if auth.PATIENT else "last_search.json")
         if slots_file.exists():
             slots = json.loads(slots_file.read_text())
             if slots:
@@ -411,7 +412,12 @@ def main():
         "--account",
         help="Profil konta Medicover (default: MEDICOVER_ACCOUNT lub michal)",
     )
+    parser.add_argument(
+        "--patient",
+        help="Umawiaj w imieniu podłączonego profilu (imię lub MRN, np. igor). Lista: profiles",
+    )
     sub = parser.add_subparsers(dest="command")
+    sub.add_parser("profiles", help="Pokaż profile dostępne z tego konta (właściciel + dzieci)")
 
     # login
     p_login = sub.add_parser("login", help="Zaloguj się (Playwright)")
@@ -471,6 +477,15 @@ def main():
     if not args.command:
         parser.print_help()
         return
+
+    if args.command == "profiles":
+        for p in list_profiles():
+            print(f"{p['mrn']}\t{p['name']} {p['surname']}\t{p['accessLevel']}\t{'dziecko' if p['isChild'] else 'główny'}")
+        return
+
+    if args.patient:
+        set_patient(args.patient)
+        print(f"[PROFIL] działam w imieniu MRN {auth.PATIENT}")
 
     commands = {
         "login": cmd_login,
