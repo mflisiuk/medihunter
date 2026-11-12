@@ -54,10 +54,24 @@ def _save_tokens(tokens: dict):
     tmp.replace(TOKEN_CACHE)
 
 
+def _jwt_seconds_left(access_token: str) -> float:
+    """Seconds until the JWT `exp` claim; 0 when expired or unreadable."""
+    import base64
+    try:
+        payload = access_token.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        exp = json.loads(base64.urlsafe_b64decode(payload))["exp"]
+        return max(0.0, exp - time.time())
+    except Exception:
+        return 0.0
+
+
 def _is_token_valid(tokens: dict) -> bool:
     """Check if access_token is still within its lifetime (with 15s buffer)."""
     captured = tokens.get("captured_at") or 0
     expires_in = tokens.get("expires_in") or 180  # localStorage token may lack expires_in
+    if _jwt_seconds_left(tokens.get("access_token", "")) <= 15:
+        return False
     return time.time() < captured + expires_in - 15
 
 
@@ -160,7 +174,7 @@ def login_playwright(card_number: str, password: str, headless: bool = True, fre
                         }
                         return null;
                     }""")
-                    if storage and storage.get("access_token"):
+                    if storage and storage.get("access_token") and _jwt_seconds_left(storage["access_token"]) > 60:
                         tokens = {
                             "access_token": storage["access_token"],
                             "refresh_token": storage.get("refresh_token", ""),
@@ -186,7 +200,12 @@ def login_playwright(card_number: str, password: str, headless: bool = True, fre
 
             # Cookies expired — navigate to login manually
             print("[AUTH] Ciasteczka wygasły, przekierowuję do loginu...")
-            page.goto(f"https://{login_host}/", wait_until="domcontentloaded", timeout=30000)
+            if login_host not in page.url:
+                try:
+                    page.goto(f"https://{login_host}/", wait_until="domcontentloaded", timeout=30000)
+                except Exception as e:
+                    # The portal often starts its own redirect to the login host at the same time.
+                    print(f"[AUTH] goto przerwane ({e.__class__.__name__}), czekam na przekierowanie portalu")
 
         # Wait for redirect to login page (fresh session path)
         try:
