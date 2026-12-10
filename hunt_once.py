@@ -117,22 +117,35 @@ def main() -> int:
     import auth
     from api import MedicoverAPI
 
-    if args.account:
-        auth.set_account(args.account)
-    if args.patient:
-        auth.set_patient(args.patient)
-    api = MedicoverAPI()
-
     start = max(now.date(), datetime.strptime(days[0], "%Y-%m-%d").date())
     end = datetime.strptime(days[-1], "%Y-%m-%d").date() + timedelta(days=1)
-    raw = api.search_slots(
-        region_id=args.region,
-        specialty_id=args.specialty_id,
-        start_date=start.isoformat(),
-        end_date=end.isoformat(),
-        page_size=100,
-    )
+    try:
+        if args.account:
+            auth.set_account(args.account)
+        if args.patient:
+            auth.set_patient(args.patient)
+        api = MedicoverAPI()
+        raw = api.search_slots(
+            region_id=args.region,
+            specialty_id=args.specialty_id,
+            start_date=start.isoformat(),
+            end_date=end.isoformat(),
+            page_size=100,
+        )
+    except Exception as e:
+        log(f"Błąd logowania albo wyszukiwania: {e}")
+        today = now.date().isoformat()
+        state["errors_in_row"] = state.get("errors_in_row", 0) + 1
+        if state["errors_in_row"] >= 3 and state.get("error_notified") != today:
+            notify(
+                f"Medicover ({args.tag}): sprawdzanie terminów nie działa ({str(e)[:150]}). "
+                "Możliwe, że Medicover chce kodu SMS. Zaloguj się albo napisz do Claude."
+            )
+            state["error_notified"] = today
+        state_file.write_text(json.dumps(state, ensure_ascii=False, indent=1))
+        return 1
     items = extract_items(raw)
+    state["errors_in_row"] = 0
     state["checks"] = state.get("checks", 0) + 1
 
     doctors = [d.strip().lower() for d in args.doctors.split(",") if d.strip()]
