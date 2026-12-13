@@ -161,6 +161,9 @@ def main() -> int:
         matching.append(s)
     matching.sort(key=lambda s: s["appointmentDate"])
     log(f"Sprawdzenie #{state['checks']}: {len(items)} slotów, {len(matching)} pasujących")
+    for s in sorted(items, key=lambda s: s["appointmentDate"])[:10]:
+        if s not in matching:
+            log(f"  niepasujący: {fmt(s)}")
 
     if not matching:
         state_file.write_text(json.dumps(state, ensure_ascii=False, indent=1))
